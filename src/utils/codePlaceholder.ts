@@ -48,6 +48,8 @@ function isMandatory(c: Cardinality | LogicalCardinality): boolean {
 interface FkSides {
   fromEntity: ErEntity
   toEntity: ErEntity
+  fromField?: ErField
+  toField?: ErField
   fkOnTo?: ErField
   fkOnFrom?: ErField
 }
@@ -56,23 +58,23 @@ function fkSides(rel: ErRelationship, schema: ErSchema, used?: Set<string>): FkS
   const fromEntity = schema.entities.find((e) => e.id === rel.fromEntityId)
   const toEntity   = schema.entities.find((e) => e.id === rel.toEntityId)
   if (!fromEntity || !toEntity) return null
-  // The FK column lives on the many side: prefer a TO field pointing back at
-  // FROM, else a FROM field pointing at TO (self-loops hit the first branch,
-  // since both sides are the same entity). Relationships carry no field info,
-  // so rels sharing an entity pair claim FK fields first-unused-wins (in
-  // relationship order) — deterministic, and stable across import round-trips.
+  const fromField = fromEntity.fields.find((f) => f.id === rel.fromFieldId)
+  const toField = toEntity.fields.find((f) => f.id === rel.toFieldId)
+  // Legacy relationships have no endpoint fields; infer them as before.
   const free = (entityId: string, f: ErField) => !used?.has(`${entityId} ${f.name}`)
-  const fkOnTo = toEntity.fields.find((f) => f.isFK && f.referencedEntityId === fromEntity.id && free(toEntity.id, f))
+  const toCandidates = fromField && toField ? [toField] : toEntity.fields
+  const fromCandidates = fromField && toField ? [fromField] : fromEntity.fields
+  const fkOnTo = toCandidates.find((f) => f.isFK && f.referencedEntityId === fromEntity.id && free(toEntity.id, f))
   const fkOnFrom = !fkOnTo
-    ? fromEntity.fields.find((f) => f.isFK && f.referencedEntityId === toEntity.id && free(fromEntity.id, f))
+    ? fromCandidates.find((f) => f.isFK && f.referencedEntityId === toEntity.id && free(fromEntity.id, f))
     : undefined
-  return { fromEntity, toEntity, fkOnTo, fkOnFrom }
+  return { fromEntity, toEntity, fromField, toField, fkOnTo, fkOnFrom }
 }
 
 function relLine(rel: ErRelationship, sides: FkSides): string {
-  const { fromEntity, toEntity, fkOnTo, fkOnFrom } = sides
-  const fromCol = fkOnTo ? pkFieldName(fromEntity) : (fkOnFrom?.name ?? 'id')
-  const toCol = fkOnTo ? fkOnTo.name : pkFieldName(toEntity)
+  const { fromEntity, toEntity, fromField, toField, fkOnTo, fkOnFrom } = sides
+  const fromCol = fromField && toField ? fromField.name : fkOnTo ? pkFieldName(fromEntity) : (fkOnFrom?.name ?? 'id')
+  const toCol = fromField && toField ? toField.name : fkOnTo ? fkOnTo.name : pkFieldName(toEntity)
   const op = cardinalityToDbmlOp(rel.fromCardinality, rel.toCardinality)
   const refPrefix = rel.refName ? `Ref ${rel.refName}:` : 'Ref:'
   const commentText = rel.refComment ?? (!rel.refName ? rel.label : undefined)

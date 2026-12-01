@@ -29,6 +29,8 @@ export interface ErRelationship {
   id: string
   fromEntityId: string
   toEntityId: string
+  fromFieldId?: string
+  toFieldId?: string
   fromCardinality: Cardinality
   toCardinality: Cardinality
   label?: string

@@ -11,6 +11,8 @@ Regras:
 - Cardinalidades default para relações novas:  — > → ONE_OR_MANY→ONE, < → ONE→ONE_OR_MANY, <> → ONE_OR_MANY→ONE_OR_MANY, - → ONE→ONE. 
 - Deleção de tabelas no código remove do canvas com apply direto (1 passo)
 - FK órfã (campo isFK sem ref correspondente) vira campo comum
+- As colunas das duas pontas de cada Ref são preservadas no modelo; relações antigas sem colunas explícitas continuam usando a inferência anterior até o próximo Apply.
+- Relações entre o mesmo par de tabelas são conciliadas primeiro pelas colunas das pontas e depois pelo par de tabelas, preservando IDs e layout quando possível.
 - Match de nomes case-sensitive exato e previsível (User vs user = nova entidade)
 - Ordem dos campos: espelha a ordem do bloco Table (reordena) — código como fonte da verdade visual.
 - Recursos sem contraparte (enum, unique, default, notes…): conta avisos no resumo (ex: "3 constraints ignoradas")

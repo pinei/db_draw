@@ -465,7 +465,7 @@ export function buildDbmlPatch(current: ErSchema, compiled: CompiledDbml): DbmlP
     if (!idOfName.has(e.name)) removedEntityIds.push(e.id)
   }
 
-  // ── Relationships: match by unordered entity pair ──
+  // ── Relationships: prefer exact field endpoints, then the entity pair ──
   const pending = new Map<string, ErRelationship[]>()
   for (const r of current.relationships) {
     const key = [r.fromEntityId, r.toEntityId].sort().join(' ')
@@ -478,19 +478,41 @@ export function buildDbmlPatch(current: ErSchema, compiled: CompiledDbml): DbmlP
   const createdRelIds: string[] = []
   let createdRels = 0
   let changedRels = 0
-  for (const ref of compiled.refs) {
-    const fromId = idOfName.get(ref.fromTable)
-    const toId = idOfName.get(ref.toTable)
-    if (!fromId || !toId) continue // unreachable post-validation
+  const entityByName = new Map(nextEntities.map((entity) => [entity.name, entity]))
+  const endpoints = compiled.refs.map((ref) => {
+    const from = entityByName.get(ref.fromTable)
+    const to = entityByName.get(ref.toTable)
+    const fromField = from?.fields.find((field) => field.name === ref.fromField)
+    const toField = to?.fields.find((field) => field.name === ref.toField)
+    if (!from || !to || !fromField || !toField) {
+      throw new Error(`Missing relationship endpoint: ${ref.fromTable}.${ref.fromField} - ${ref.toTable}.${ref.toField}`)
+    }
+    return { fromId: from.id, toId: to.id, fromFieldId: fromField.id, toFieldId: toField.id }
+  })
+  const exactMatches = endpoints.map(({ fromId, toId, fromFieldId, toFieldId }) => {
+    const key = [fromId, toId].sort().join(' ')
+    const match = (pending.get(key) ?? []).find((r) =>
+      !consumedRelIds.has(r.id) &&
+      ((r.fromEntityId === fromId && r.toEntityId === toId && r.fromFieldId === fromFieldId && r.toFieldId === toFieldId) ||
+       (r.fromEntityId === toId && r.toEntityId === fromId && r.fromFieldId === toFieldId && r.toFieldId === fromFieldId)),
+    )
+    if (match) consumedRelIds.add(match.id)
+    return match
+  })
+  for (const [index, ref] of compiled.refs.entries()) {
+    const { fromId, toId, fromFieldId, toFieldId } = endpoints[index]!
     const key = [fromId, toId].sort().join(' ')
     const candidates = pending.get(key) ?? []
-    const match = candidates.find((r) => !consumedRelIds.has(r.id))
+    const match = exactMatches[index] ?? candidates.find((r) => !consumedRelIds.has(r.id))
 
     if (match) {
       consumedRelIds.add(match.id)
       // map parsed many-ness onto the EXISTING direction (may be swapped):
       // many sides keep their ZERO-ness, one sides sync from [not null]
-      const swapped = match.fromEntityId !== fromId
+      const swapped = match.fromEntityId !== fromId ||
+        (fromId === toId && match.fromFieldId === toFieldId && match.toFieldId === fromFieldId && fromFieldId !== toFieldId)
+      const wantFromFieldId = swapped ? toFieldId : fromFieldId
+      const wantToFieldId = swapped ? fromFieldId : toFieldId
       const exFromMany = swapped ? ref.toMany : ref.fromMany
       const exToMany = swapped ? ref.fromMany : ref.toMany
       const oppFrom = swapped ? { t: ref.fromTable, f: ref.fromField } : { t: ref.toTable, f: ref.toField }
@@ -502,11 +524,16 @@ export function buildDbmlPatch(current: ErSchema, compiled: CompiledDbml): DbmlP
         ? withManySide(match.toCardinality, true)
         : nnOf(oppTo.t, oppTo.f) ? 'ONE' : 'ZERO_OR_ONE'
       const wantLabel = ref.label
-      if (wantFrom !== match.fromCardinality || wantTo !== match.toCardinality || wantLabel !== match.label) {
+      if (wantFrom !== match.fromCardinality || wantTo !== match.toCardinality || wantLabel !== match.label ||
+          (match.fromFieldId !== undefined && match.fromFieldId !== wantFromFieldId) ||
+          (match.toFieldId !== undefined && match.toFieldId !== wantToFieldId) ||
+          match.refName !== ref.refName || match.refComment !== ref.refComment) {
         changedRels++
       }
       nextRels.push({
         ...match,
+        fromFieldId: wantFromFieldId,
+        toFieldId: wantToFieldId,
         fromCardinality: wantFrom,
         toCardinality: wantTo,
         label: wantLabel,
@@ -520,6 +547,8 @@ export function buildDbmlPatch(current: ErSchema, compiled: CompiledDbml): DbmlP
         id,
         fromEntityId: fromId,
         toEntityId: toId,
+        fromFieldId,
+        toFieldId,
         fromCardinality: from,
         toCardinality: to,
         label: ref.label,
